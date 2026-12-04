@@ -1,0 +1,49 @@
+server {
+    listen 80;
+    server_name dazclothess.com www.dazclothess.com;
+
+    # Allow base64 photo JSON payloads (server allows up to 10mb)
+    client_max_body_size 12m;
+
+    # Built frontend static files deployed by .github/workflows/deploy-frontend.yml
+    # Replace <LIGHTSAIL_USER> with your server username (e.g. ec2-user or ubuntu)
+    root /home/ec2-user/nexgym/web;
+    index index.html;
+
+    # Never cache index.html so users always load the latest hashed bundle
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        try_files $uri =404;
+    }
+
+    # Cache Vite content-hashed assets aggressively
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # Proxy API requests to PM2 Node server
+    location /api/ {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Proxy uploaded member photos to PM2 Node server
+    location /uploads/ {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # SPA fallback for React Router routes (/dashboard, /members, etc.)
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

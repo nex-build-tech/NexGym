@@ -21,12 +21,30 @@ import settingsRoutes from "./routes/settings.js";
 const app = express();
 const PORT = Number(process.env.API_PORT || 4000);
 
+const defaultOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const envOrigins = [
+  ...(process.env.CORS_ORIGIN?.split(",") ?? []),
+  process.env.APP_URL ?? "",
+  process.env.NEXT_PUBLIC_APP_URL ?? "",
+]
+  .map((o) => o.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+const allowedOrigins = Array.from(new Set([...defaultOrigins, ...envOrigins]));
+
+app.set("trust proxy", 1);
+
 const uploadsDir = path.resolve(process.cwd(), "uploads", "members");
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 app.use(
   cors({
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
     credentials: true,
   })
 );
@@ -65,6 +83,38 @@ app.use("/api/leads", leadRoutes);
 app.use("/api/expenses", expenseRoutes);
 app.use("/api/pt", ptRoutes);
 app.use("/api/settings", settingsRoutes);
+
+const webDir = process.env.CLIENT_DIST_DIR
+  ? path.resolve(process.env.CLIENT_DIST_DIR)
+  : path.resolve(process.cwd(), "..", "web");
+
+if (fs.existsSync(path.join(webDir, "index.html"))) {
+  app.use(
+    express.static(webDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith("index.html")) {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+      },
+    })
+  );
+
+  app.get("*", (req, res, next) => {
+    if (
+      req.path === "/api" ||
+      req.path.startsWith("/api/") ||
+      req.path === "/uploads" ||
+      req.path.startsWith("/uploads/")
+    ) {
+      next();
+      return;
+    }
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.sendFile(path.join(webDir, "index.html"));
+  });
+}
 
 app.listen(PORT, () => {
   console.log(`NexGym API running on http://localhost:${PORT}`);

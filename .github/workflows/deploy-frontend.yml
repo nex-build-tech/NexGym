@@ -1,0 +1,119 @@
+name: Deploy Frontend to Lightsail (nexgym/web)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "client/**"
+      - ".github/workflows/deploy-frontend.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-frontend-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy Frontend (dist to ~/nexgym/web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Validate Deployment Secrets
+        env:
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+        run: |
+          missing=0
+          for var in LIGHTSAIL_HOST LIGHTSAIL_USER LIGHTSAIL_SSH_KEY; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub repository secret: $var"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install Dependencies & Build Frontend
+        working-directory: client
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Bundle Frontend Build (dist)
+        working-directory: client
+        run: |
+          tar -czf ../deploy-frontend.tar.gz -C dist .
+          ls -lh ../deploy-frontend.tar.gz
+
+      - name: Configure SSH Key
+        env:
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_PORT: ${{ secrets.LIGHTSAIL_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" | tr -d '\r' > ~/.ssh/lightsail.pem
+          chmod 600 ~/.ssh/lightsail.pem
+          ssh-keyscan -p "$LIGHTSAIL_PORT" -H "$LIGHTSAIL_HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload Bundle to Server
+        env:
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_PORT: ${{ secrets.LIGHTSAIL_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/lightsail.pem -p "$LIGHTSAIL_PORT" "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}" "mkdir -p ~/nexgym"
+          scp -i ~/.ssh/lightsail.pem -P "$LIGHTSAIL_PORT" deploy-frontend.tar.gz "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}:~/nexgym/deploy-frontend.tar.gz"
+
+      - name: Extract & Swap Frontend Build on Server
+        env:
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_PORT: ${{ secrets.LIGHTSAIL_PORT || '22' }}
+        run: |
+          ssh -i ~/.ssh/lightsail.pem -p "$LIGHTSAIL_PORT" "${LIGHTSAIL_USER}@${LIGHTSAIL_HOST}" "bash -s" << 'EOF'
+            set -euo pipefail
+
+            APP_ROOT="$HOME/nexgym"
+            cd "$APP_ROOT"
+
+            rm -rf web_tmp web_old
+            mkdir -p web_tmp
+
+            echo "Extracting frontend build..."
+            tar -xzf deploy-frontend.tar.gz -C web_tmp
+            rm -f deploy-frontend.tar.gz
+
+            if [ ! -f web_tmp/index.html ]; then
+              echo "::error::Extracted frontend build is missing index.html"
+              exit 1
+            fi
+
+            chmod -R a+rX web_tmp
+
+            if [ -d web ]; then
+              mv web web_old
+            fi
+            mv web_tmp web
+            rm -rf web_old
+
+            echo "Frontend deployment successful! Live in $APP_ROOT/web"
+          EOF
+
+      - name: Cleanup SSH Key
+        if: always()
+        run: rm -f ~/.ssh/lightsail.pem
