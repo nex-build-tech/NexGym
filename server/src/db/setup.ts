@@ -3,6 +3,7 @@ import path from "node:path";
 import "dotenv/config";
 import mysql from "mysql2/promise";
 import bcrypt from "bcryptjs";
+import { getDatabaseUrl, shouldAllowPublicKeyRetrieval } from "./mysql.js";
 import {
   DEMO_BRANCHES,
   DEMO_ORGANIZATION,
@@ -12,14 +13,15 @@ import {
 } from "./seed-constants.js";
 
 async function main() {
-  const dbUrl = process.env.DATABASE_URL || "mysql://root:@localhost:3307/nexgym";
+  const dbUrl = getDatabaseUrl();
   const parsed = new URL(dbUrl);
   const dbName = parsed.pathname.replace(/^\//, "") || "nexgym";
-  const serverUrl = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}`;
+  const serverUrl = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}${parsed.search}`;
 
   console.log(`Connecting to MySQL at ${parsed.host}...`);
   const conn = await mysql.createConnection({
     uri: serverUrl,
+    allowPublicKeyRetrieval: shouldAllowPublicKeyRetrieval(dbUrl),
     multipleStatements: true,
   });
 

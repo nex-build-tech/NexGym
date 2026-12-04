@@ -149,6 +149,8 @@ jobs:
 
             if [ "$healthy" -ne 1 ]; then
               echo "::error::Backend health check failed on port ${API_PORT_VAL}."
+              curl -sS "http://127.0.0.1:${API_PORT_VAL}/api/health" || true
+              echo ""
               pm2 logs nexgym-api --lines 30 --nostream || true
               exit 1
             fi
